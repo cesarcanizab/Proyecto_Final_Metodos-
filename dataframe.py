@@ -49,3 +49,6 @@ por_estado = pd.DataFrame({
 por_estado["Mortalidad (por mil)"] = por_estado["Muertes"] / por_estado["Poblacion"] * 1000
 por_estado["Migracion intl (por mil)"] = por_estado["Migrantes"] / por_estado["Poblacion"] * 1000
 print(por_estado[["Mortalidad (por mil)", "Migracion intl (por mil)"]].round(2))
+
+df.to_csv("dataframe_limpio.csv", index=False)
+
