@@ -1,5 +1,7 @@
 #Todas las librerias utilizadas en el notebook
 import sympy as sp
+import numpy as np
+from sympy.matrices.exceptions import NonInvertibleMatrixError
 #Redondear que se usa en todos los metodos para presentacion de resultados y calculos 
 def redondear(numero, decimales):
     """
@@ -31,28 +33,33 @@ def truncar (numero, decimales):
     Example 
         resultado = truncar(3.14163, 3)
         print (resultado) #3.141
-:    """
+    """
     factor = 10 **decimales
     return int(numero *factor)/factor
 
 # Minimos cuadrados - con propiedad de logaritmos
-  def min_cuadrados(puntos, func_str, decimales, metodo = "truncamiento"):
+def min_cuadrados_proy(puntos, func_str=None, decimales=6, metodo = "truncamiento", entradas=None, respuesta=None):
     """
-    Permite construir la función que permite pasar por la mayor cantidad de puntos, ademas permite hallar a y b con f(x) = bx^a, mediante propiedades
-    de logaritmos, es decir bx^a -> ln(y) =ln(b) + aln(x)
+    Permite ajustar un modelo minimizando la suma de los errores al cuadrado para pares ordeanos y funciones, al ser para el Dataframe
+    ajusta el modelo lineal con varias variables.
 
     Args:
         puntos (list): puntos (list): La lista donde estan los puntos como pares ordenados.
         func_str (str): ingresa la forma que debe tener Ejm b*x^a
         decimales (int): Decimales mostrados en los coeficientes.
         metodo (str): "truncamiento" o "redondeo".
+        entradas (list[str]): Columnas de variables para el ajuste con DataFrame.
+        respuesta (str): Columna que se desea estimar en el DataFrame.
 
     Returns:
         tuple: (funcion_ajustada, error_original).
+        np.ndarray: Intercepto y coeficientes en el orden de entradas para un
+            DataFrame. Se conserva la precisión interna del ajuste.
         None: Si los datos son inválidos o no hay solución única.
     Example:
         puntos = [(1, 2), (2, 8), (3, 18)]
         resultado = min_cuadrados(puntos, "b*x**a", 4)
+        coeficientes = min_cuadrados(df, entradas=["x1", "x2"], respuesta="y")
     """
     if metodo not in ("truncamiento", "redondeo"):
         print("Seleccione truncamiento o redondeo.")
@@ -65,84 +72,115 @@ def truncar (numero, decimales):
     ajustar = truncar if metodo == "truncamiento" else redondear
 
     try:
-        datos = [(sp.sympify(str(xi)), sp.sympify(str(yi))) for xi, yi in puntos]
-
-        if not datos or any(v.is_real is not True or v.is_finite is not True for par in datos for v in par):
-            print("Debe ingresar los pares ordeenados de forma correcta y que sea finita")
-            return None
-
-        x, a, b, A = sp.symbols("x a b A")
-        modelo = sp.sympify(func_str)
-
-        if modelo == b * sp.exp(a * x):
-            es_exp = True
-            es_pot = False
-            transformado = True
-
-        elif modelo == b * x**a:
-            es_exp = False
-            es_pot = True
-            transformado = True
-
-        else:
-            es_exp = False
-            es_pot = False
-            transformado = False
-
-        if transformado:
-            if any(yi <=0 for xi, yi in datos):
-                print("Se requiere que y sea mayor a 0 para calcular ln(y)")
+        usar_dataframe = entradas is not None or respuesta is not None
+        if usar_dataframe:
+            if entradas is None or respuesta is None:
+                print("Indique las columnas (variables) de entrada y de respuesta.")
                 return None
-            if es_pot and any(xi <= 0 for xi, yi in datos):
-                print ("Igual x debe ser mayor a 0 para calcular ln(x)")
+            entradas = list(entradas)
+            if not entradas or respuesta in entradas:
+                print("Las columanas a predecir deben ser distintas a la de respuesta")
                 return None
-            if len({xi for xi, yi in datos}) <2:
-                print("Debe haber al menos dos puntos de x con valores diferentes")
+                
+            tabla = puntos[[*entradas, respuesta]].dropna()
+            variables = tabla[entradas].to_numpy(dtype=float)
+            Y = tabla[respuesta].to_numpy(dtype=float)
+
+            #Los valores 1 son los terminos independietes 
+            X = np.column_stack((np.ones(len(tabla)), variables))
+            if len(tabla) < X.shape[1] or not (np.isfinite(X).all() and np.isfinite(Y).all()):
+                print("Se requiere suficinetes filas con datos finitos")
+                return None
+            if np.linalg.matrix_rank(X) < X.shape[1]:
+                print("Las variables no permiten obtener coeficientes únicos")
+                return None
+            
+            #Forma matricial de la msimas ecuaciones normales
+            matriz = sp.Matrix(X.T @ X)
+            termino = sp.Matrix(X.T @ Y)
+
+        else: 
+            datos = [(sp.sympify(str(xi)), sp.sympify(str(yi))) for xi, yi in puntos]
+            if not datos or any(v.is_real is not True or v.is_finite is not True for par in datos for v in par):
+                print("Debe ingresar los pares ordeenados de forma correcta y que sea finita")
                 return None
 
-            dat_aju = [(ajustar(xi if es_exp else sp.log(xi), decimales),ajustar(sp.log(yi), decimales))for xi, yi in datos]
-            model_aj = A + a*x
-            parametros = [A, a]
+            x, a, b, A = sp.symbols("x a b A")
+            modelo = sp.sympify(func_str)
 
-            if es_exp:
-                print("Transformación: ln(y) = A + a*x")
+            if modelo == b * sp.exp(a * x):
+                es_exp = True
+                es_pot = False
+                transformado = True
+
+            elif modelo == b * x**a:
+                es_exp = False
+                es_pot = True
+                transformado = True
+
             else:
-                print("Transformación: ln(y) = A + a*ln(x)")
-            print("A = ln(b); al terminar se recupera b = exp(A).")
+                es_exp = False
+                es_pot = False
+                transformado = False
+            if transformado:
+                if any(yi <=0 for xi, yi in datos):
+                    print("Se requiere que y sea mayor a 0 para calcular ln(y)")
+                    return None
+                if es_pot and any(xi <= 0 for xi, yi in datos):
+                    print ("Igual x debe ser mayor a 0 para calcular ln(x)")
+                    return None
+                if len({xi for xi, yi in datos}) <2:
+                    print("Debe haber al menos dos puntos de x con valores diferentes")
+                    return None
 
-        else:
-            dat_aju = datos
-            model_aj = modelo
-            parametros = []
-            for simbolo in modelo.free_symbols:
-                if simbolo != x:
-                    parametros.append(simbolo)
+                dat_aju = [(ajustar(xi if es_exp else sp.log(xi), decimales),ajustar(sp.log(yi), decimales))for xi, yi in datos]
+                model_aj = A + a*x
+                parametros = [A, a]
 
-        if not parametros or len(dat_aju) < len(parametros):
-            print("Debe haber al menos tantos pares ordenados como parametros desconocidos")
-            return None
+                if es_exp:
+                    print("Transformación: ln(y) = A + a*x")
+                else:
+                    print("Transformación: ln(y) = A + a*ln(x)")
+                print("A = ln(b); al terminar se recupera b = exp(A).")
 
-        if any(sp.diff(model_aj, p).free_symbols & set(parametros) for p in parametros):
-            print("Los parametros debe estar en una forma lineal o algo similar, no admite ejm: ab^X + 2")
-            return None
+            else:
+                dat_aju = datos
+                model_aj = modelo
+                parametros = []
+                for simbolo in modelo.free_symbols:
+                    if simbolo != x:
+                        parametros.append(simbolo)
 
-        E_aju = sum((vi - model_aj.subs(x, ui))**2 for ui, vi in dat_aju)
+            if not parametros or len(dat_aju) < len(parametros):
+                print("Debe haber al menos tantos puntos como parámetros desconocidos.")
+                return None
 
-        ecua = [sp.expand(sp.diff(E_aju, p) / 2) for p in parametros]
+            if any(sp.diff(model_aj, p).free_symbols & set(parametros) for p in parametros):
+                print("El modelo debe ser lineal en sus parámetros.")
+                return None
 
-        matriz, termino = sp.linear_eq_to_matrix(ecua, parametros)
+            E_aju = sum((vi - model_aj.subs(x, ui))**2 for ui, vi in dat_aju)
+            ecua = [sp.expand(sp.diff(E_aju, p) / 2) for p in parametros]
+            matriz, termino = sp.linear_eq_to_matrix(ecua, parametros)
 
-        if matriz.rank() < len(parametros):
-            print("Existen multiples coeficientes.")
-            return None
-        print("\nEcuaciones normales (coeficientes aproximados para mostrar):")
+            if matriz.rank() < len(parametros):
+                print("No existe una solución única para los coeficientes.")
+                return None
 
-        for i in range(len(parametros)):
-            texto = " + ".join(f"({ajustar(matriz[i, j], decimales):.{decimales}f})*{p}" for j, p in enumerate(parametros))
-            print(f"{texto} ≈ {ajustar(termino[i], decimales):.{decimales}f}")
+            print("\nEcuaciones normales (coeficientes aproximados para mostrar):")
+            for i in range(len(parametros)):
+                texto = " + ".join(
+                    f"({ajustar(matriz[i, j], decimales):.{decimales}f})*{p}"
+                    for j, p in enumerate(parametros)
+                )
+                print(f"{texto} ≈ {ajustar(termino[i], decimales):.{decimales}f}")
 
-        #Se resuelve el sistema de ecuaciones
+        # Ambos ajustes resuelven el sistema con LU.
         valores = matriz.LUsolve(termino)
+
+        if usar_dataframe:
+            return np.array(valores, dtype=float).ravel()
+
         solucion = dict(zip(parametros, valores))
 
         if transformado:
@@ -152,46 +190,53 @@ def truncar (numero, decimales):
 
             parametros_originales = {a: val_a, b: valor_b}
             print(f"\nln(b) = {ajustar(valor_A, decimales):.{decimales}f}")
-
         else:
             parametros_originales = solucion
 
-        if any(v.is_real is not True or v.is_finite is not True for v in parametros_originales.values()):
-            print("No se pudo hallar una unica solucion")
+        if any(
+            v.is_real is not True or v.is_finite is not True
+            for v in parametros_originales.values()
+        ):
+            print("No se pudo hallar una solución única.")
             return None
 
         func_aj = sp.collect(sp.expand(modelo.subs(parametros_originales)), x)
         error = 0
+
         for xi, yi in datos:
-            val_est = ajustar(func_aj.subs(x, xi),decimales)
+            val_est = ajustar(func_aj.subs(x, xi), decimales)
             diferencia = ajustar(yi - val_est, decimales)
             termino = ajustar(diferencia**2, decimales)
-
-            error= ajustar(error + termino, decimales)
+            error = ajustar(error + termino, decimales)
 
         print("\nParámetros del modelo original:")
-
         for p in sorted(parametros_originales, key=str):
             valor = ajustar(parametros_originales[p], decimales)
             print(f"{p} = {valor:.{decimales}f}")
-        mostrada = modelo.subs({p: sp.Float(str(ajustar(v, decimales))) for p, v in parametros_originales.items()})
 
-        print(f"f(x) ≈{sp.collect(sp.expand(mostrada), x)}")
+        mostrada = modelo.subs({
+            p: sp.Float(str(ajustar(v, decimales)))
+            for p, v in parametros_originales.items()
+        })
+        print(f"f(x) ≈ {sp.collect(sp.expand(mostrada), x)}")
 
         if transformado:
             error_ln = sp.Rational(str(ajustar(E_aju.subs(solucion), decimales)))
             print(f"Error logarítmico E_ln ≈ {ajustar(error_ln, decimales):.{decimales}f}")
 
-        print(f"Error original E_y ≈{ajustar(error, decimales):.{decimales}f}")
-
+        print(f"Error original E_y ≈ {ajustar(error, decimales):.{decimales}f}")
         return func_aj, error
 
-    except (sp.SympifyError, ValueError, TypeError, AttributeError, ZeroDivisionError, OverflowError, NotImplementedError) as fallo:
+    except NonInvertibleMatrixError:
+        print("El sistema de ecuaciones normales es singular.")
+        return None
+    except (sp.SympifyError, KeyError, ValueError, TypeError, AttributeError,
+            ZeroDivisionError, OverflowError, NotImplementedError) as fallo:
         print("Error durante el cálculo:", fallo)
         return None
-
-  #Met general para splines cubicos
-  def calcular_spline(puntos, decimales, metodo, frontera,B0 = None, Bn =None):
+                
+#Met general para splines cubicos
+def calcular_spline(puntos, decimales, metodo, frontera,B0 = None, Bn =None):
     """
     Permite calcular cualquier tipo de spline, sea frontera natural o condicionada, se resuelve el sistema de ecuciones 
     y se construye la funciona  a trozos
@@ -289,11 +334,8 @@ def truncar (numero, decimales):
 
         for j in range(n):
             base = x - nodos[j]
-
-            Sj = (a[j] +b[j] * base + c[j]*(base**2) + d[j]*(base**3))
-
-            Sj = sp.expand(Sj)
-            Sj = sp.collect(Sj, x)
+            polinomio = a[j] + b[j] * base + c[j] * base**2 + d[j] * base**3
+            Sj = sp.collect(sp.expand(polinomio), x)
             
             #Def intervalor de uso
             intervalo = sp.And(x >= nodos[j], x <= nodos[j + 1])
